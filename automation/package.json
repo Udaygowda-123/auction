@@ -1,0 +1,22 @@
+{
+  "name": "@auction-house/automation",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "bots": "tsx bidder-bot/bots.ts",
+    "loadtest": "tsx load-test/load-test.ts",
+    "fraud-test": "tsx fraud-test/fraud-test.ts",
+    "clock-test": "tsx load-test/clock-test.ts",
+    "demo-auction": "tsx bidder-bot/demo-auction.ts",
+    "test:integration": "tsx load-test/integration-test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "socket.io-client": "^4.8.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

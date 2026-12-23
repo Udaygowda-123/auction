@@ -1,0 +1,97 @@
+# One command: docker compose up --build
+# Stack: Nginx -> 2 backend instances -> MongoDB replica set + Redis; worker; Next.js app; Mailpit.
+x-backend-env: &backend-env
+  NODE_ENV: production
+  PORT: "4000"
+  FRONTEND_URL: http://localhost:8080
+  MONGODB_URI: mongodb://mongo:27017/auction-house?replicaSet=rs0
+  REDIS_URL: redis://redis:6379
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-please-0123456789abcdef}
+  AUCTION_DEFAULT_DURATION_SECONDS: ${AUCTION_DEFAULT_DURATION_SECONDS:-120}
+  AUCTION_EXTENSION_WINDOW_SECONDS: ${AUCTION_EXTENSION_WINDOW_SECONDS:-30}
+  AUCTION_EXTENSION_SECONDS: ${AUCTION_EXTENSION_SECONDS:-30}
+  AUCTION_MAX_EXTENSIONS: ${AUCTION_MAX_EXTENSIONS:-5}
+  STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+  STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+  STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+  REQUIRE_PAYMENT_METHOD: ${REQUIRE_PAYMENT_METHOD:-true}
+  SECOND_CHANCE_OFFER_TTL_SECONDS: ${SECOND_CHANCE_OFFER_TTL_SECONDS:-120}
+  PLATFORM_FEE_PERCENT: ${PLATFORM_FEE_PERCENT:-10}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+  GEMINI_REQUESTS_PER_MINUTE: ${GEMINI_REQUESTS_PER_MINUTE:-10}
+  ENABLE_DEV_TOOLS: ${ENABLE_DEV_TOOLS:-true}
+
+services:
+  # MongoDB single-node replica set: required for multi-document transactions.
+  mongo:
+    image: mongo:7
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    volumes: ["mongo-data:/data/db"]
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}).ok }\" | grep -q 1"]
+      interval: 3s
+      timeout: 10s
+      retries: 30
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redis-data:/data"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 3s, timeout: 3s, retries: 20 }
+
+  mailpit:
+    image: axllent/mailpit:v1.22
+    ports: ["8025:8025"]
+
+  seed:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    command: ["node", "dist/scripts/seed.js"]
+    environment: *backend-env
+    depends_on: { mongo: { condition: service_healthy } }
+    restart: "no"
+
+  backend1: &backend
+    build: { context: ., dockerfile: backend/Dockerfile }
+    environment: { <<: *backend-env, INSTANCE_ID: backend1 }
+    depends_on:
+      mongo: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      seed: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  backend2:
+    <<: *backend
+    environment: { <<: *backend-env, INSTANCE_ID: backend2 }
+
+  worker:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    command: ["node", "dist/worker.js"]
+    environment: { <<: *backend-env, INSTANCE_ID: worker }
+    depends_on:
+      mongo: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      seed: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  app:
+    build: { context: ., dockerfile: app/Dockerfile }
+    environment: { NODE_ENV: production, HOSTNAME: 0.0.0.0, PORT: "3000" }
+    depends_on: { backend1: { condition: service_healthy } }
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports: ["8080:80"]
+    volumes: ["./infrastructure/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro"]
+    depends_on:
+      backend1: { condition: service_healthy }
+      backend2: { condition: service_healthy }
+      app: { condition: service_started }
+
+volumes: { mongo-data: {}, redis-data: {} }

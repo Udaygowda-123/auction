@@ -1,0 +1,23 @@
+{
+  "name": "auction-house",
+  "private": true,
+  "version": "1.0.0",
+  "workspaces": ["app", "backend", "automation"],
+  "scripts": {
+    "up": "docker compose up --build -d",
+    "down": "docker compose down",
+    "reset": "docker compose down -v",
+    "logs": "docker compose logs -f backend1 backend2 worker",
+    "seed:reset": "docker compose run --rm seed node dist/scripts/seed.js --reset",
+    "test": "npm run test --workspace @auction-house/backend",
+    "test:integration": "npm run test:integration --workspace @auction-house/automation",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "bots": "npm run bots --workspace @auction-house/automation --",
+    "loadtest": "npm run loadtest --workspace @auction-house/automation --",
+    "fraud-test": "npm run fraud-test --workspace @auction-house/automation --",
+    "clock-test": "npm run clock-test --workspace @auction-house/automation --",
+    "demo:auction": "npm run demo-auction --workspace @auction-house/automation --"
+  },
+  "engines": { "node": ">=20.9" }
+}
