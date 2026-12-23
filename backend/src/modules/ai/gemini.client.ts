@@ -60,6 +60,9 @@ export async function generateJson<T>(options: {
             responseSchema: options.responseSchema,
             temperature: options.temperature ?? 0.3,
             maxOutputTokens: options.maxOutputTokens ?? 1_024,
+            // Short structured tasks do not need reasoning; minimal thinking cuts latency and
+            // keeps thought tokens from eating the output budget.
+            ...(model.startsWith("gemini-3") ? { thinkingConfig: { thinkingLevel: "minimal" } } : model.startsWith("gemini-2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
           },
         }),
       });
@@ -74,10 +77,11 @@ export async function generateJson<T>(options: {
         console.warn("Gemini request rejected", { status: response.status, detail });
         return { ok: false, reason: "http_error", detail: `HTTP ${response.status}` };
       }
-      const payload = (await response.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-      const text = payload.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
+      const payload = (await response.json()) as { candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }> };
+      const text = payload.candidates?.[0]?.content?.parts?.filter((part) => !part.thought).map((part) => part.text ?? "").join("") ?? "";
+      const finishReason = payload.candidates?.[0]?.finishReason;
       let parsed: unknown;
-      try { parsed = JSON.parse(text); } catch { return { ok: false, reason: "invalid_output", detail: "response was not JSON" }; }
+      try { parsed = JSON.parse(text); } catch { return { ok: false, reason: "invalid_output", detail: `response was not JSON (finishReason=${finishReason ?? "none"})` }; }
       const validated = options.schema.safeParse(parsed);
       if (!validated.success) return { ok: false, reason: "invalid_output", detail: validated.error.issues[0]?.message };
       return { ok: true, data: validated.data, model };
@@ -90,6 +94,6 @@ export async function generateJson<T>(options: {
       clearTimeout(timer);
     }
   }
-  console.warn("Gemini unavailable, using fallback", { reason: lastFailure.ok ? "" : lastFailure.reason });
+  console.warn("Gemini unavailable, using fallback", lastFailure.ok ? {} : { reason: lastFailure.reason, detail: lastFailure.detail });
   return lastFailure;
 }

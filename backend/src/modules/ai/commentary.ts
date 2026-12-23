@@ -66,7 +66,11 @@ export function validateCommentary(text: string, facts: CommentaryFacts): { vali
     if (label !== facts.leaderLabel) return { valid: false, reason: `unverified bidder ${label}` };
   }
   // Bidder labels and the item title are verified facts that may contain digits; check the rest.
-  const numericText = trimmed.replace(LABEL_PATTERN, " ").split(facts.title).join(" ");
+  // Models often shorten a title ("Leica M6"), so model-number tokens from the title are verified too.
+  let numericText = trimmed.replace(LABEL_PATTERN, " ").split(facts.title).join(" ");
+  for (const token of facts.title.split(/\s+/).filter((t) => /[A-Za-z]/.test(t) && /\d/.test(t))) {
+    numericText = numericText.split(token.replace(/[^\w-]/g, "")).join(" ");
+  }
   const allowedNumbers = new Set<number>();
   if (facts.price != null) allowedNumbers.add(facts.price);
   if (facts.secondsAdded != null) allowedNumbers.add(facts.secondsAdded);

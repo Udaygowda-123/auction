@@ -6,8 +6,7 @@ import { createAuction } from "../auctions/auction.routes";
 import { serializeAuction } from "../auctions/auction.serializer";
 import { issueToken, requireAuth, requireRole, type AuthRequest } from "../auth/auth.middleware";
 import { runFraudSimulation } from "../fraud/fraud-simulation";
-import { providerMode, SIMULATED_CARDS } from "../payments/payment.provider";
-import { savePaymentMethod } from "../payments/payments.routes";
+import { SIMULATED_CARDS } from "../payments/payment.provider";
 import { User } from "../users/user.model";
 
 /** Development and test tooling. Disabled unless ENABLE_DEV_TOOLS=true. */
@@ -51,13 +50,11 @@ devRouter.post("/bot-users", requireAuth, requireRole("admin"), async (request, 
     if (missing.length) {
       await User.insertMany(missing.map((email) => ({
         name: email.split("@")[0], email, passwordHash, role: "bidder", isBot: true, signupIp: `10.99.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`,
-        ...(providerMode === "simulated" ? { paymentMethod: { provider: "simulated", reference: succeeds, brand: "visa", last4: succeeds.slice(-4) } } : {}),
+        // Bots always use the simulator so load tests don't create hundreds of Stripe customers.
+        paymentMethod: { provider: "simulated", reference: succeeds, brand: "visa", last4: succeeds.slice(-4) },
       })), { ordered: false });
     }
     const users = await User.find({ email: { $in: emails } }).lean();
-    if (providerMode === "stripe") {
-      for (const user of users) if (!user.paymentMethod) await savePaymentMethod(user._id.toString(), { stripeTestToken: "succeeds" });
-    }
     response.json({ bots: users.map((u, i) => ({ id: u._id.toString(), email: u.email, token: issueToken(u._id.toString(), "bidder"), declines: declineEvery > 0 && (i + 1) % declineEvery === 0 })) });
   } catch (error) { next(error); }
 });

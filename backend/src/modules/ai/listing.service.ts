@@ -73,7 +73,7 @@ export async function draftListing(input: { notes: string; images: Array<{ mimeT
   fallbackReason?: string;
 }> {
   const parts: GeminiPart[] = input.images.map((image) => ({ inlineData: image }));
-  const result = await generateJson({ prompt: buildListingPrompt(input.notes), schema: listingDraftSchema, responseSchema, images: parts, timeoutMs: 25_000, maxOutputTokens: 1_500 });
+  const result = await generateJson({ prompt: buildListingPrompt(input.notes), schema: listingDraftSchema, responseSchema, images: parts, timeoutMs: 25_000, maxOutputTokens: 4_096 });
   const draft = result.ok ? result.data : demoDraft(input.notes);
   const pricing = suggestPrice({
     category: draft.category,

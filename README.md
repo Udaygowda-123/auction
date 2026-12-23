@@ -29,6 +29,15 @@ Services: Nginx → **2 backend instances** (`backend1`, `backend2`) → MongoDB
 
 Without keys the app still works: AI features use clearly labelled demo fallbacks (never presented as Gemini) and payments use a labelled simulator with Stripe's published test card numbers.
 
+**Demo auctions run out.** Seeded lots last 2 minutes up to 1 day. Before a demo run `npm run demo:reset`: it deletes the old lots (and their bids, payments, alerts), keeps users and saved cards, and creates fresh live and upcoming auctions. (`npm run seed:reset` wipes everything, users included.)
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Landing](docs/screenshots/01-landing.png) | ![Auction room](docs/screenshots/03-room.png) |
+| ![Create listing with AI](docs/screenshots/07-new-listing.png) | ![Admin fraud alerts](docs/screenshots/08-admin.png) |
+
 ## Configuration (`.env`)
 
 `AUCTION_DEFAULT_DURATION_SECONDS` (default **120**: a full auction in 2 minutes), `AUCTION_EXTENSION_WINDOW_SECONDS` (30), `AUCTION_EXTENSION_SECONDS` (30), `AUCTION_MAX_EXTENSIONS` (5), `GEMINI_API_KEY`, `GEMINI_MODEL`, `STRIPE_SECRET_KEY` (`sk_test_…`), `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`, `SECOND_CHANCE_OFFER_TTL_SECONDS`, `PLATFORM_FEE_PERCENT`, `ENABLE_DEV_TOOLS`. See `.env.example`. Bid increments live in one file: `backend/src/modules/auctions/auction.rules.ts`.
@@ -90,7 +99,7 @@ Socket events: `bid.accepted`, `auction.started`, `auction.closed`, `auction.upd
 
 - Single MongoDB node (replica set of one): enough for transactions, not for high availability.
 - No TLS, no email verification, no rate limiting on login; demo-grade auth.
-- The simulator replaces Stripe when no test key is present; the Stripe path (SetupIntent, off-session PaymentIntent, webhook) is implemented but was **not exercised against Stripe in this environment**.
-- Gemini paths were validated through the fallback/validator tests; behaviour with live Gemini output depends on your key's quota.
+- The simulator replaces Stripe when no test key is present. With Stripe **test** keys I ran the winner charge end to end (a real PaymentIntent succeeded; a declining test card triggered the next-bidder offer). I did **not** exercise the browser card form (Stripe Elements), the webhook, or accepting the Stripe-backed second-chance offer, so treat those as untested.
+- Live Gemini was checked on one real watch photo (valid draft, comparables, price) and on real auctioneer lines (`unsold` lines came from Gemini and passed the validator). During rapid bidding most AI lines are intentionally dropped because a newer bid arrives before the model replies, so you will mostly see template lines in busy rooms. Gemini sometimes shortens an item title; the validator accepts model numbers from the title ("M6") but nothing else numeric.
 - Fraud rules were tuned on and measured against the same synthetic generator, so the reported numbers are optimistic.
 - n8n was not used; automation is a BullMQ worker (`automation/workflows/README.md`).

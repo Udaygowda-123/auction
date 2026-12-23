@@ -38,11 +38,11 @@ async function phraseWithAi(facts: CommentaryFacts): Promise<{ text: string; rej
     ].join("\n"),
     schema: lineSchema,
     responseSchema: lineResponseSchema,
-    timeoutMs: 5_000,
-    maxOutputTokens: 120,
+    timeoutMs: 8_000,
+    maxOutputTokens: 1_024,
     temperature: 0.8,
   });
-  if (!result.ok) return null;
+  if (!result.ok) { console.warn("Auctioneer AI unavailable, using template", { reason: result.reason, detail: result.detail }); return null; }
   const check = validateCommentary(result.data.line, facts);
   if (!check.valid) {
     console.warn("Auctioneer AI line rejected by validator", { reason: check.reason });

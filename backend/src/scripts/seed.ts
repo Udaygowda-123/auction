@@ -9,6 +9,7 @@ import { MaximumBid } from "../modules/bidding/maximum-bid.model";
 import { FraudAlert } from "../modules/fraud/fraud-alert.model";
 import { Payment, SecondChanceOffer, SettlementLog } from "../modules/payments/payment.model";
 import { SIMULATED_CARDS, providerMode } from "../modules/payments/payment.provider";
+import { savePaymentMethod } from "../modules/payments/payments.routes";
 import { User } from "../modules/users/user.model";
 import { AuctioneerMessage } from "../modules/ai/auctioneer.service";
 import { Watchlist } from "../modules/auctions/watchlist.model";
@@ -48,9 +49,29 @@ async function main() {
     const paymentMethod = account.card && providerMode === "simulated" ? { provider: "simulated", reference: account.card, brand: "visa", last4: account.card.slice(-4) } : undefined;
     await User.updateOne({ email: account.email }, { $setOnInsert: { name: account.name, email: account.email, role: account.role, passwordHash, signupIp: "127.0.0.1", ...(paymentMethod ? { paymentMethod } : {}) } }, { upsert: true });
   }
+  if (providerMode === "stripe") {
+    // Real Stripe TEST cards: Alex and Priya get a card that charges fine; Sam gets Stripe's always-declining test card.
+    for (const account of ACCOUNTS) {
+      if (!account.card) continue;
+      const user = await User.findOne({ email: account.email });
+      if (user && user.paymentMethod?.provider !== "stripe") {
+        await savePaymentMethod(user.id, { stripeTestToken: account.card === DECLINE_CARD ? "declines" : "succeeds" });
+        console.log(`Attached Stripe test card to ${account.email}`);
+      }
+    }
+  }
   const seller = await User.findOne({ email: "seller@auction.local" });
   if (!seller) throw new Error("seller missing");
 
+  if (process.argv.includes("--refresh") && !reset) {
+    // Lighter than --reset: keep users and saved cards, drop only the demo lots (and their bids,
+    // events, payments...) so fresh live auctions are created below. Load-test/bot lots go too.
+    const ids = (await Auction.find({ isSimulation: false }).select("_id").lean()).map((a) => a._id);
+    const byAuction = { auctionId: { $in: ids } };
+    await Promise.all([Bid, BidRequest, MaximumBid, AuctionEvent, FraudAlert, Payment, SecondChanceOffer, SettlementLog, AuctioneerMessage, Watchlist].map((m) => (m as mongoose.Model<any>).deleteMany(byAuction)));
+    await Auction.deleteMany({ _id: { $in: ids } });
+    console.log(`Removed ${ids.length} old lots; creating fresh ones.`);
+  }
   const hasLots = await Auction.exists({ sellerId: seller._id, isSimulation: false });
   if (!hasLots) {
     const now = Date.now();

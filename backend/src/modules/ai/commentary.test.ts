@@ -9,6 +9,12 @@ describe("auctioneer commentary validation", () => {
     expect(validateCommentary("We're at $4200, who will go higher?", bid)).toEqual({ valid: true });
   });
 
+  it("accepts a shortened title that keeps its model number, but not other numbers", () => {
+    const long = { ...bid, title: "Leica M6 Classic 35mm Film Camera" };
+    expect(validateCommentary("Leica M6 now at $4,200!", long)).toEqual({ valid: true });
+    expect(validateCommentary("Leica M6 now at $4,200, 7 bids so far!", long)).toMatchObject({ valid: false });
+  });
+
   it("rejects a wrong or invented price", () => {
     expect(validateCommentary("New high bid: $4,250!", bid)).toMatchObject({ valid: false });
     expect(validateCommentary("We have $4,200, and a bid of $5,000 in the room!", bid)).toMatchObject({ valid: false });
