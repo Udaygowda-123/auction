@@ -4,6 +4,7 @@ import { z } from "zod";
 import { env } from "../../config/env";
 import { User, bidderLabel } from "../users/user.model";
 import { clientIp, issueToken, requireAuth, type AuthRequest } from "./auth.middleware";
+import { limitLoginAttempts, limitRegistrationAttempts } from "./rate-limit.middleware";
 
 export const authRouter = Router();
 
@@ -30,7 +31,7 @@ export function publicUser(user: { _id: { toString(): string }; name: string; em
   };
 }
 
-authRouter.post("/register", async (request, response, next) => {
+authRouter.post("/register", limitRegistrationAttempts, async (request, response, next) => {
   try {
     const input = registerSchema.parse(request.body);
     if (await User.exists({ email: input.email })) { response.status(409).json({ error: "This email is already registered" }); return; }
@@ -43,7 +44,7 @@ authRouter.post("/register", async (request, response, next) => {
   } catch (error) { next(error); }
 });
 
-authRouter.post("/login", async (request, response, next) => {
+authRouter.post("/login", limitLoginAttempts, async (request, response, next) => {
   try {
     const input = loginSchema.parse(request.body);
     const user = await User.findOne({ email: input.email, isSimulation: false }).select("+passwordHash");

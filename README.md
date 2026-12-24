@@ -45,7 +45,7 @@ Without keys the app still works: AI features use clearly labelled demo fallback
 ## Test commands
 
 ```sh
-npm test                                         # 54 unit tests (bid engine, rules, commentary validator, fraud rules, pricing)
+npm test                                         # 55 unit tests (bid engine, rules, commentary validator, fraud rules, pricing)
 npm run demo:auction -- --duration=120           # create a live demo auction and print its link
 npm run bots -- --auction=<id> --count=20 --duration=90 --lastSecond   # bidder bots
 npm run loadtest -- --bidders=200 --duration=60 --reserve=1500          # 200 bidders, self-verifying
@@ -95,10 +95,23 @@ caught **7 / 8**, **0 false alarms**, precision 100 %, recall 87.5 %. Missed: on
 `POST /api/auth/register|login`, `GET /api/auth/me` · `GET /api/auctions`, `GET /api/auctions/:id`, `/bids`, `/commentary` · `POST /api/auctions` (seller), `PATCH /:id`, `POST /:id/cancel`, `POST /:id/relist` · `POST /api/auctions/:id/bids` and `/max-bid` (bidder, `Idempotency-Key` header) · `GET /api/me/bids|won|watchlist|selling` · `POST /api/ai/listing-draft` · `GET /api/payments/config`, `POST /payment-method`, `GET /offers`, `POST /offers/:id/accept|decline` · `GET/PATCH /api/admin/…` (fraud alerts, users, auctions, bid cancellation, audit) · `GET /api/time` · `/api/dev/…` (demo auctions, bots, fraud simulation; `ENABLE_DEV_TOOLS`).
 Socket events: `bid.accepted`, `auction.started`, `auction.closed`, `auction.updated`, `auctioneer`.
 
+## What remains before a public launch
+
+The local demo is ready. Treat these as launch tasks, in this order:
+
+1. **Keep payments in Stripe test mode while integrating.** Add `sk_test_…` and `pk_test_…` to `.env`, restart with `npm run up`, then save a card from the bidder dashboard and test a successful payment, a declined card, and accepting a second-chance offer. The app falls back to its labelled simulator when no test secret is configured.
+2. **Verify Stripe webhooks locally.** Install the Stripe CLI, run `stripe listen --forward-to localhost:8080/api/payments/webhook`, put its printed `whsec_…` value in `.env` as `STRIPE_WEBHOOK_SECRET`, restart, and check that payment status events appear in the settlement timeline. Use only test-mode credentials.
+3. **Configure a real mail provider for a hosted environment.** Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `MAIL_FROM` in `.env`; verify winner, seller, failure, and offer emails arrive. Mailpit is only the local inbox at http://localhost:8025.
+4. **Add email verification and password recovery** before allowing public accounts. The current local registration flow signs users in immediately.
+5. **Prepare production infrastructure:** managed MongoDB with backups and replica-set support, managed Redis, a secret manager, HTTPS/TLS, domain and CORS settings, monitoring, and a deployment pipeline. The current Compose setup is a local demo and has one Mongo node.
+6. **Run end-to-end checks on the deployed staging app:** bidder card entry, Stripe webhook delivery, failed-payment fallback, seller settlement view, admin controls, reconnect behavior, and email delivery. Review fraud rules on independent data before relying on them for real accounts.
+
+Login and registration now use a shared Redis throttle across backend instances. Login is limited per IP and normalized email; registration is limited per IP. If Redis is unavailable, these auth routes return 503 until it recovers.
+
 ## Known limitations
 
 - Single MongoDB node (replica set of one): enough for transactions, not for high availability.
-- No TLS, no email verification, no rate limiting on login; demo-grade auth.
+- No TLS or email verification; auth is still demo-grade. Login and registration have a shared Redis request throttle, but it is an abuse guard rather than a complete account security system.
 - The simulator replaces Stripe when no test key is present. With Stripe **test** keys I ran the winner charge end to end (a real PaymentIntent succeeded; a declining test card triggered the next-bidder offer). I did **not** exercise the browser card form (Stripe Elements), the webhook, or accepting the Stripe-backed second-chance offer, so treat those as untested.
 - Live Gemini was checked on one real watch photo (valid draft, comparables, price) and on real auctioneer lines (`unsold` lines came from Gemini and passed the validator). During rapid bidding most AI lines are intentionally dropped because a newer bid arrives before the model replies, so you will mostly see template lines in busy rooms. Gemini sometimes shortens an item title; the validator accepts model numbers from the title ("M6") but nothing else numeric.
 - Fraud rules were tuned on and measured against the same synthetic generator, so the reported numbers are optimistic.

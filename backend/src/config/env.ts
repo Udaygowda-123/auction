@@ -51,6 +51,9 @@ export const env = {
   smtp: {
     host: process.env.SMTP_HOST ?? "127.0.0.1",
     port: num("SMTP_PORT", 1025),
+    secure: bool("SMTP_SECURE", false),
+    username: process.env.SMTP_USERNAME ?? "",
+    password: process.env.SMTP_PASSWORD ?? "",
     from: process.env.MAIL_FROM ?? "Auction House <no-reply@auction.local>",
   },
 

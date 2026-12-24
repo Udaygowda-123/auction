@@ -6,8 +6,12 @@ x-backend-env: &backend-env
   FRONTEND_URL: http://localhost:8080
   MONGODB_URI: mongodb://mongo:27017/auction-house?replicaSet=rs0
   REDIS_URL: redis://redis:6379
-  SMTP_HOST: mailpit
-  SMTP_PORT: "1025"
+  SMTP_HOST: ${SMTP_HOST:-mailpit}
+  SMTP_PORT: ${SMTP_PORT:-1025}
+  SMTP_SECURE: ${SMTP_SECURE:-false}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  MAIL_FROM: ${MAIL_FROM:-Auction House <no-reply@auction.local>}
   JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-please-0123456789abcdef}
   AUCTION_DEFAULT_DURATION_SECONDS: ${AUCTION_DEFAULT_DURATION_SECONDS:-120}
   AUCTION_EXTENSION_WINDOW_SECONDS: ${AUCTION_EXTENSION_WINDOW_SECONDS:-30}
