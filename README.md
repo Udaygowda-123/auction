@@ -24,12 +24,13 @@ Services: Nginx → **2 backend instances** (`backend1`, `backend2`) → MongoDB
 | bidder@auction.local | bidder | Alex: card saved |
 | bidder2@auction.local | bidder | Priya: card saved |
 | bidder3@auction.local | bidder | Sam: card that **declines** (tests the fallback) |
-| seller@auction.local | seller | owns the seeded auctions |
+| seller@auction.local | seller | clean workspace for creating listings |
+| demo-seller@auction.local | seller | owns the seeded marketplace examples |
 | admin@auction.local | admin | fraud alerts, users, bids |
 
 Without keys the app still works: AI features use clearly labelled demo fallbacks (never presented as Gemini) and payments use a labelled simulator with Stripe's published test card numbers.
 
-**Demo auctions run out.** Seeded lots last 2 minutes up to 1 day. Before a demo run `npm run demo:reset`: it deletes the old lots (and their bids, payments, alerts), keeps users and saved cards, and creates fresh live and upcoming auctions. (`npm run seed:reset` wipes everything, users included.)
+**Demo auctions run out.** Seeded lots last 2 minutes up to 1 day. They belong to `demo-seller@auction.local`, keeping `seller@auction.local` clear for your own listings. Before a demo run `npm run demo:reset`: it deletes the old lots (and their bids, payments, alerts), keeps users and saved cards, and creates fresh live and upcoming auctions. (`npm run seed:reset` wipes everything, users included.)
 
 ## Screenshots
 

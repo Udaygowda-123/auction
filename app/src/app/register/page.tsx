@@ -23,7 +23,7 @@ export default function RegisterPage() {
     setError(null);
     try {
       const user = await register(form);
-      router.push(user.role === "bidder" ? "/dashboard/bidder?tab=payment&welcome=1" : dashboardPath(user.role));
+      router.replace(user.role === "bidder" ? "/dashboard/bidder?tab=payment&welcome=1" : dashboardPath(user.role));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed");
     } finally { setBusy(false); }

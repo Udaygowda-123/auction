@@ -21,14 +21,25 @@ const CATEGORIES = ["Watches", "Cameras", "Electronics", "Furniture", "Art", "Je
 const DURATIONS = [{ label: "2 minutes (demo)", value: 120 }, { label: "5 minutes", value: 300 }, { label: "1 hour", value: 3600 }, { label: "1 day", value: 86400 }, { label: "3 days", value: 259200 }];
 const STEPS = ["Photos", "Review AI draft", "Schedule & publish"];
 
-/** Resize in the browser so uploads stay small (max 1024px, JPEG). */
-function resizeImage(file: File): Promise<string> {
+/** Convert supported photo formats to a small JPEG before sending them to the API. */
+async function resizeImage(file: File): Promise<string> {
+  const extension = file.name.split(".").pop()?.toLowerCase();
+  const isHeic = ["heic", "heif"].includes(extension ?? "") || /image\/hei[cf]/i.test(file.type);
+  let source: Blob = file;
+  if (isHeic) {
+    const heic2any = (await import("heic2any")).default;
+    const converted = await heic2any({ blob: file, toType: "image/jpeg", quality: 0.9 });
+    source = Array.isArray(converted) ? converted[0]! : converted;
+  } else if (!/^image\/(jpeg|png|webp|gif|avif|bmp|x-ms-bmp)$/i.test(file.type)) {
+    throw new Error(`${file.name}: use JPEG, PNG, WebP, GIF, AVIF, BMP, HEIC or HEIF.`);
+  }
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read file"));
+    reader.onerror = () => reject(new Error(`${file.name}: could not read this image.`));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error("Unsupported image"));
+      img.onerror = () => reject(new Error(`${file.name}: this image could not be decoded. Try saving it as JPEG or PNG.`));
       img.onload = () => {
         const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
         const canvas = document.createElement("canvas");
@@ -39,7 +50,7 @@ function resizeImage(file: File): Promise<string> {
       };
       img.src = reader.result as string;
     };
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(source);
   });
 }
 
@@ -71,6 +82,7 @@ export default function NewListingPage() {
   const [busy, setBusy] = useState<"ai" | "publish" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reviewed, setReviewed] = useState(false);
+  const [priceApplied, setPriceApplied] = useState<"start" | "reserve" | null>(null);
   const [form, setForm] = useState({ title: "", description: "", category: "Other", condition: "", startingPrice: "", reservePrice: "", startMode: "now" as "now" | "later", startTime: "", durationSeconds: 120, maximumExtensions: 5 });
 
   useEffect(() => { api<{ geminiConfigured: boolean }>("/ai/status").then((s) => setAiEnabled(s.geminiConfigured)).catch(() => setAiEnabled(false)); }, []);
@@ -81,10 +93,16 @@ export default function NewListingPage() {
   async function addFiles(files: FileList | null) {
     if (!files) return;
     setError(null);
-    try {
-      const next = await Promise.all([...files].slice(0, 4 - images.length).map(resizeImage));
-      setImages((current) => [...current, ...next].slice(0, 4));
-    } catch (err) { setError(err instanceof Error ? err.message : "Could not add image"); }
+    const selected = [...files].slice(0, Math.max(0, 4 - images.length));
+    if (!selected.length) return;
+    const next: string[] = [];
+    const failures: string[] = [];
+    for (const file of selected) {
+      try { next.push(await resizeImage(file)); }
+      catch (err) { failures.push(err instanceof Error ? err.message : `${file.name}: could not add image.`); }
+    }
+    if (next.length) setImages((current) => [...current, ...next].slice(0, 4));
+    if (failures.length) setError(failures.join(" "));
   }
 
   async function generate() {
@@ -96,6 +114,7 @@ export default function NewListingPage() {
         title: result.draft.title, description: result.draft.description, category: result.draft.category, condition: result.draft.condition,
         startingPrice: String(result.pricing.suggestedStartingPrice), reservePrice: String(result.pricing.suggestedReservePrice),
       });
+      setPriceApplied(null);
       setReviewed(false);
       setStep(1);
     } catch (err) { setError(err instanceof Error ? err.message : "AI draft failed"); }
@@ -112,7 +131,7 @@ export default function NewListingPage() {
         ...(form.startMode === "later" && form.startTime ? { startTime: new Date(form.startTime).toISOString() } : {}),
       };
       const { auction } = await api<{ auction: { id: string } }>("/auctions", { body });
-      router.push(`/auctions/${auction.id}`);
+      router.replace(`/auctions/${auction.id}`);
     } catch (err) { setError(err instanceof Error ? err.message : "Could not publish"); setBusy(null); }
   }
 
@@ -136,7 +155,7 @@ export default function NewListingPage() {
           <Card className="space-y-6 p-6">
             <div>
               <p className="font-semibold">1. Add photos</p>
-              <p className="text-sm text-muted">Up to 4 photos. Clear, well-lit shots of the front, back and any markings work best.</p>
+              <p className="text-sm text-muted">Up to 4 photos. JPEG, PNG, WebP, GIF, AVIF, BMP, HEIC and HEIF are supported. Photos are converted to JPEG for upload.</p>
               <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {images.map((src, index) => (
                   <div key={index} className="group relative aspect-square overflow-hidden rounded-xl border border-line">
@@ -155,7 +174,7 @@ export default function NewListingPage() {
                   </button>
                 )}
               </div>
-              <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" multiple hidden onChange={(e) => { void addFiles(e.target.files); e.target.value = ""; }} />
+              <input ref={fileInput} type="file" accept="image/*,.heic,.heif" multiple hidden onChange={(e) => { void addFiles(e.target.files); e.target.value = ""; }} />
             </div>
             <Field label="2. Anything the photos don't show? (optional)" hint="e.g. brand, model, age, accessories, defects. The AI will not invent details you don't provide.">
               <Textarea rows={4} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Omega Seamaster, bought 2019, box and papers included, small scratch on the clasp." />
@@ -224,9 +243,18 @@ export default function NewListingPage() {
                 <p className="mt-1 text-3xl font-extrabold tabular">{money(ai.pricing.suggestedStartingPrice)}</p>
                 <p className="text-sm text-muted">suggested start · est. value {money(ai.pricing.estimatedValue.low)}–{money(ai.pricing.estimatedValue.high)}</p>
                 <div className="mt-3 flex gap-2">
-                  <Button size="sm" variant="secondary" onClick={() => set({ startingPrice: String(ai.pricing.suggestedStartingPrice) })}>Use start</Button>
-                  <Button size="sm" variant="secondary" onClick={() => set({ reservePrice: String(ai.pricing.suggestedReservePrice) })}>Use reserve {money(ai.pricing.suggestedReservePrice)}</Button>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => { set({ startingPrice: String(ai.pricing.suggestedStartingPrice) }); setPriceApplied("start"); }}>
+                    {priceApplied === "start" ? "Start applied" : `Use start ${money(ai.pricing.suggestedStartingPrice)}`}
+                  </Button>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => { set({ reservePrice: String(ai.pricing.suggestedReservePrice) }); setPriceApplied("reserve"); }}>
+                    {priceApplied === "reserve" ? "Reserve applied" : `Use reserve ${money(ai.pricing.suggestedReservePrice)}`}
+                  </Button>
                 </div>
+                <p aria-live="polite" className="mt-2 text-xs text-muted">
+                  {priceApplied === "start" ? `Starting price set to ${money(ai.pricing.suggestedStartingPrice)}.`
+                    : priceApplied === "reserve" ? `Reserve set to ${money(ai.pricing.suggestedReservePrice)}.`
+                      : "Both suggested prices are already filled into the form. Use these buttons to reapply them after editing."}
+                </p>
               </div>
               <div className="p-5">
                 <p className="mb-2 text-sm font-semibold">Similar sold items</p>

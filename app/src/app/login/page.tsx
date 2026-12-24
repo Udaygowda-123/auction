@@ -27,7 +27,7 @@ function LoginForm() {
     setError(null);
     try {
       const user = await login(address, secret);
-      router.push(next && next.startsWith("/") ? next : dashboardPath(user.role));
+      router.replace(next && next.startsWith("/") && !next.startsWith("//") ? next : dashboardPath(user.role));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
     } finally { setBusy(null); }

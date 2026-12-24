@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, Clock, CreditCard, Gavel, Gift, Heart, Trophy, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, CreditCard, Gavel, Gift, Heart, Trophy, X, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
@@ -20,6 +20,7 @@ type Tab = "bids" | "watchlist" | "won" | "offers" | "payment";
 interface BidItem { auction: Auction; myHighestBid: number | null; myBidCount: number; myMaximum: number | null }
 interface WonItem { auction: Auction; payment: { status: string; amount: number; provider: string; failureReason: string | null; kind: string } | null }
 interface Offer { id: string; amount: number; status: string; expiresAt: string; auction: { id: string; title: string; image: string | null } | null }
+interface DashboardNotice { tone: "win" | "live" | "brand"; title: string; body: string; href?: string }
 
 function myStanding(item: BidItem) {
   const a = item.auction;
@@ -38,6 +39,7 @@ function BidderDashboard() {
   const [offers, setOffers] = useState<Offer[] | null>(null);
   const [watch, setWatch] = useState<Auction[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<DashboardNotice | null>(null);
   const { ids, toggle } = useWatchlist();
 
   const load = useCallback(async () => {
@@ -53,9 +55,15 @@ function BidderDashboard() {
   useEffect(() => {
     if (!user) return;
     void load();
-    const timer = window.setInterval(() => { void load(); }, 10_000);
+    const timer = window.setInterval(() => { void load(); }, 5_000);
     return () => window.clearInterval(timer);
   }, [user, load]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   if (loading || !user) return <PageLoading />;
   const live = bids?.filter((b) => b.auction.status === "live") ?? [];
@@ -64,14 +72,31 @@ function BidderDashboard() {
 
   async function respond(offerId: string, action: "accept" | "decline") {
     setBusy(offerId + action);
-    try { await api(`/payments/offers/${offerId}/${action}`, { method: "POST" }); await load(); }
+    try {
+      await api(`/payments/offers/${offerId}/${action}`, { method: "POST" });
+      setNotice(action === "accept"
+        ? { tone: "brand", title: "Offer accepted", body: "We’re charging your saved card. Watch the Won tab for the payment result." }
+        : { tone: "brand", title: "Offer declined", body: "You won’t be charged for this offer." });
+      await load();
+    } catch (err) {
+      setNotice({ tone: "live", title: "Could not update the offer", body: err instanceof Error ? err.message : "Please refresh and try again." });
+    }
     finally { setBusy(null); }
   }
+
+  const failedPayments = won?.filter((item) => item.payment?.status === "failed") ?? [];
 
   return (
     <>
       <DashboardHeader eyebrow="Bidder dashboard" title={`Hi, ${user.name.split(" ")[0]}`} description="Track your bids, wins and payments in one place." action={<ButtonLink href="/auctions?status=live"><Gavel className="h-4 w-4" />Find live auctions</ButtonLink>} />
       <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
+        {notice && (
+          <div className="fixed right-4 top-20 z-50 w-[min(28rem,calc(100vw-2rem))] shadow-xl" role="status" aria-live="polite">
+            <Alert tone={notice.tone} title={notice.title}>
+              <div className="flex items-start justify-between gap-3"><span>{notice.body}{notice.href && <> <Link className="font-semibold underline" href={notice.href}>View details</Link>.</>}</span><button type="button" className="shrink-0 rounded p-1 hover:bg-black/5" aria-label="Dismiss notification" onClick={() => setNotice(null)}><X className="h-4 w-4" /></button></div>
+            </Alert>
+          </div>
+        )}
         {!user.paymentMethod && user.requirePaymentMethod && (
           <Alert tone="warn" icon={<CreditCard className="h-5 w-5" />} title="Add a card to start bidding">
             {params.get("welcome") ? "Welcome! One last step: " : ""}Save a test card below. You&apos;re only charged if you win.
@@ -79,9 +104,22 @@ function BidderDashboard() {
         )}
         {pendingOffers.length > 0 && tab !== "offers" && (
           <Alert tone="brand" icon={<Gift className="h-5 w-5" />} title={`You have ${pendingOffers.length} second-chance offer${pendingOffers.length > 1 ? "s" : ""}`}>
-            The winner couldn&apos;t pay. <button className="font-semibold underline" onClick={() => router.replace("/dashboard/bidder?tab=offers")}>Review offers</button>
+            The previous winner&apos;s payment failed. Accept an offer to authorize a charge to your saved card, or decline it. <button className="font-semibold underline" onClick={() => router.replace("/dashboard/bidder?tab=offers")}>Review offers</button>
           </Alert>
         )}
+        {failedPayments.map((item) => (
+          <Alert key={`payment-failed-${item.auction.id}`} tone="live" icon={<XCircle className="h-5 w-5" />} title={`Card payment declined for ${item.auction.title}`}>
+            {item.auction.settlementStatus === "paid" && !item.auction.isWinner
+              ? "Another bidder accepted the second-chance offer and paid. You were not charged."
+              : item.auction.settlementStatus === "offered"
+                ? "The item is now offered to the next eligible bidder. You were not charged."
+                : item.auction.settlementStatus === "failed"
+                  ? "No other eligible bidder completed the purchase. The seller can relist the item. You were not charged."
+                  : "The next eligible bidder is being contacted. You were not charged."}
+            {item.payment?.failureReason && <span className="block text-xs">Payment detail: {item.payment.failureReason}</span>}
+            <span className="mt-1 block">Update your saved card for future auctions in the <Link className="font-semibold underline" href="/dashboard/bidder?tab=payment">Payment tab</Link>.</span>
+          </Alert>
+        ))}
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Stat label="Active bids" value={live.length} icon={<Gavel className="h-5 w-5" />} tone="brand" />
@@ -145,8 +183,8 @@ function BidderDashboard() {
                       {!item.payment || item.payment.status === "processing"
                         ? <Badge tone="soon"><Clock className="h-3.5 w-3.5" />Charging your card…</Badge>
                         : item.payment.status === "succeeded"
-                          ? <Badge tone="win"><CheckCircle2 className="h-3.5 w-3.5" />Paid · invoice emailed</Badge>
-                          : <Badge tone="live"><XCircle className="h-3.5 w-3.5" />Payment failed: {item.payment.failureReason}</Badge>}
+                          ? <div><Badge tone="win"><CheckCircle2 className="h-3.5 w-3.5" />Paid · invoice queued</Badge><p className="mt-1 text-xs text-muted">Your payment succeeded. The invoice was sent to the email on your account.</p></div>
+                          : <div><Badge tone="live"><XCircle className="h-3.5 w-3.5" />Card payment declined</Badge><p className="mt-1 text-xs text-muted">{item.auction.settlementStatus === "paid" && !item.auction.isWinner ? "Another bidder accepted the offer and paid; you were not charged." : item.auction.settlementStatus === "offered" ? "The next eligible bidder has been offered the item; you were not charged." : item.auction.settlementStatus === "failed" ? "No eligible bidder completed payment; the seller can relist the item." : "The next eligible bidder is being contacted; you were not charged."}</p></div>}
                     </div>
                   </div>
                 </Card>
@@ -178,6 +216,10 @@ function BidderDashboard() {
                       </div>
                     </>
                   )}
+                  {offer.status === "accepted" && <p className="mt-3 text-sm text-muted">You accepted this offer. We’re charging your saved card; the result will appear in the Won tab.</p>}
+                  {offer.status === "payment_failed" && <p className="mt-3 text-sm text-live">Your card payment was declined. You were not charged, and the item is being offered to the next eligible bidder.</p>}
+                  {offer.status === "declined" && <p className="mt-3 text-sm text-muted">You declined this offer and won’t be charged.</p>}
+                  {offer.status === "expired" && <p className="mt-3 text-sm text-muted">This offer expired before it was accepted.</p>}
                 </Card>
               ))}
             </div>

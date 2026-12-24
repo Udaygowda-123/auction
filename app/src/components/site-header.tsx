@@ -3,10 +3,77 @@
 import { Gavel, LayoutDashboard, LogOut, Menu, Plus, ShieldCheck, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { dashboardPath, useAuth } from "@/context/auth-context";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button, ButtonLink } from "./ui/button";
+import { Alert } from "./ui/primitives";
+
+interface PaymentNotice { tone: "win" | "live" | "brand"; title: string; body: string; href: string }
+
+/** Polls bidder-specific settlement state so payment/offer notices appear on every page. */
+function PaymentNotifications() {
+  const { user } = useAuth();
+  const [notice, setNotice] = useState<PaymentNotice | null>(null);
+  const snapshot = useRef<{ payments: Map<string, string>; offers: Set<string> } | null>(null);
+
+  useEffect(() => {
+    snapshot.current = null;
+    setNotice(null);
+    if (user?.role !== "bidder") return;
+    let active = true;
+
+    const refresh = async () => {
+      try {
+        const [won, offers] = await Promise.all([
+          api<{ items: Array<{ auction: { id: string; title: string; settlementStatus: string; isWinner: boolean }; payment: { status: string } | null }> }>("/me/won"),
+          api<{ offers: Array<{ id: string; status: string; auction: { id: string; title: string } | null }> }>("/payments/offers"),
+        ]);
+        if (!active) return;
+        const previous = snapshot.current;
+        if (previous) {
+          const changed = won.items.find((item) => item.payment && item.payment.status !== previous.payments.get(item.auction.id) && ["failed", "succeeded"].includes(item.payment.status));
+          if (changed?.payment?.status === "failed") {
+            const nextBuyerPaid = changed.auction.settlementStatus === "paid" && !changed.auction.isWinner;
+            setNotice({
+              tone: "live",
+              title: nextBuyerPaid ? "Card declined; another bidder paid" : "Your card payment was declined",
+              body: nextBuyerPaid ? "The next eligible bidder accepted the offer and paid. You were not charged." : "You were not charged. The item has been offered to the next eligible bidder.",
+              href: `/auctions/${changed.auction.id}`,
+            });
+          } else if (changed?.payment?.status === "succeeded") {
+            setNotice({ tone: "win", title: "Payment complete", body: "Your card was charged and your invoice was queued for email.", href: "/dashboard/bidder?tab=won" });
+          } else {
+            const offer = offers.offers.find((item) => item.status === "pending" && !previous.offers.has(item.id));
+            if (offer) setNotice({ tone: "brand", title: "Second-chance offer received", body: "The previous winner couldn’t pay. Review the offer to accept or decline it.", href: "/dashboard/bidder?tab=offers" });
+          }
+        }
+        snapshot.current = {
+          payments: new Map(won.items.filter((item) => item.payment).map((item) => [item.auction.id, item.payment!.status])),
+          offers: new Set(offers.offers.filter((item) => item.status === "pending").map((item) => item.id)),
+        };
+      } catch { /* Keep navigation available while an API request is retrying. */ }
+    };
+
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 5_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [user?.id, user?.role]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  if (!notice) return null;
+  return <div className="fixed right-4 top-20 z-[60] w-[min(28rem,calc(100vw-2rem))] shadow-xl" role="status" aria-live="polite">
+    <Alert tone={notice.tone} title={notice.title}>
+      <div className="flex items-start justify-between gap-3"><span>{notice.body} <Link className="font-semibold underline" href={notice.href}>View details</Link>.</span><button type="button" className="shrink-0 rounded p-1 hover:bg-black/5" aria-label="Dismiss notification" onClick={() => setNotice(null)}><X className="h-4 w-4" /></button></div>
+    </Alert>
+  </div>;
+}
 
 const NAV = [
   { href: "/auctions?status=live", label: "Live now", match: "-" },
@@ -48,6 +115,7 @@ export function SiteHeader() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-line bg-white/85 backdrop-blur-xl">
+      <PaymentNotifications />
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
         <div className="flex items-center gap-8">
           <Logo />
@@ -67,7 +135,7 @@ export function SiteHeader() {
                   <p className="text-sm font-semibold text-ink">{user.name}</p>
                   <span className={cn("rounded px-1.5 py-px text-[10px] font-bold uppercase tracking-wide", ROLE_STYLE[user.role])}>{user.role}</span>
                 </div>
-                <Button variant="ghost" size="icon" aria-label="Log out" onClick={() => { logout(); router.push("/"); }}><LogOut className="h-4 w-4" /></Button>
+                <Button variant="ghost" size="icon" aria-label="Log out" onClick={() => { logout(); router.replace("/"); }}><LogOut className="h-4 w-4" /></Button>
               </div>
             </>
           ) : (
@@ -86,7 +154,7 @@ export function SiteHeader() {
             {user ? (
               <>
                 <ButtonLink href={dashboardPath(user.role)} size="sm" className="flex-1">Dashboard</ButtonLink>
-                <Button variant="secondary" size="sm" onClick={() => { logout(); setOpen(false); router.push("/"); }}>Log out</Button>
+                <Button variant="secondary" size="sm" onClick={() => { logout(); setOpen(false); router.replace("/"); }}>Log out</Button>
               </>
             ) : (
               <>

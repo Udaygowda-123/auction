@@ -22,6 +22,7 @@ const ACCOUNTS = [
   { name: "Priya Shah", email: "bidder2@auction.local", role: "bidder", card: GOOD_CARD },
   { name: "Sam Carter", email: "bidder3@auction.local", role: "bidder", card: DECLINE_CARD },
   { name: "Maya Chen", email: "seller@auction.local", role: "seller", card: null },
+  { name: "BidLive Demo Seller", email: "demo-seller@auction.local", role: "seller", card: null },
   { name: "Admin", email: "admin@auction.local", role: "admin", card: null },
 ] as const;
 
@@ -61,7 +62,8 @@ async function main() {
     }
   }
   const seller = await User.findOne({ email: "seller@auction.local" });
-  if (!seller) throw new Error("seller missing");
+  const demoSeller = await User.findOne({ email: "demo-seller@auction.local" });
+  if (!demoSeller) throw new Error("demo seller missing");
 
   if (process.argv.includes("--refresh") && !reset) {
     // Lighter than --reset: keep users and saved cards, drop only the demo lots (and their bids,
@@ -72,7 +74,15 @@ async function main() {
     await Auction.deleteMany({ _id: { $in: ids } });
     console.log(`Removed ${ids.length} old lots; creating fresh ones.`);
   }
-  const hasLots = await Auction.exists({ sellerId: seller._id, isSimulation: false });
+  // Older demo seeds belonged to the seller's personal account. Move only the
+  // known sample lots so existing seller-created auctions stay untouched.
+  if (seller) {
+    await Auction.updateMany(
+      { sellerId: seller._id, title: { $in: LOTS.map((lot) => lot.title) }, isSimulation: false },
+      { $set: { sellerId: demoSeller._id } },
+    );
+  }
+  const hasLots = await Auction.exists({ sellerId: demoSeller._id, isSimulation: false });
   if (!hasLots) {
     const now = Date.now();
     const durations = [env.auction.defaultDurationSeconds, 15 * 60, 60 * 60, 4 * 3600, 24 * 3600];
@@ -81,7 +91,7 @@ async function main() {
       const startTime = new Date(now + (upcoming ? (index - 4) * 3600_000 : 0));
       const duration = upcoming ? 3600 : durations[index % durations.length]!;
       await Auction.create({
-        sellerId: seller._id, title: lot.title, description: lot.description, category: lot.category, condition: lot.condition, images: [img(lot.image)],
+        sellerId: demoSeller._id, title: lot.title, description: lot.description, category: lot.category, condition: lot.condition, images: [img(lot.image)],
         startingPrice: lot.startingPrice, currentPrice: lot.startingPrice, reservePrice: lot.reservePrice, status: upcoming ? "scheduled" : "live",
         startTime, endTime: new Date(startTime.getTime() + duration * 1000), maximumExtensions: env.auction.maxExtensions,
       });

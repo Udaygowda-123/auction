@@ -1,11 +1,12 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, CreditCard, Info, Lock, LogIn, ShieldCheck, Target, TimerReset, TrendingUp, Trophy, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, CreditCard, Info, Lock, LogIn, ShieldCheck, Target, TimerReset, TrendingUp, Trophy, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useAuth } from "@/context/auth-context";
 import { useServerNow } from "@/hooks/use-server-clock";
 import type { RoomNotice } from "@/hooks/use-auction-room";
+import { api } from "@/lib/api";
 import type { Auction, BidOutcome, Viewer } from "@/lib/types";
 import { bidIncrement, quickBids } from "@/lib/rules";
 import { cn, formatDuration, money } from "@/lib/utils";
@@ -52,12 +53,25 @@ function BigCountdown({ auction }: { auction: Auction }) {
   );
 }
 
-function ResultBox({ auction, viewer }: { auction: Auction; viewer: Viewer | null }) {
+interface PaymentState { status: string; failureReason: string | null; amount: number; kind: string }
+
+function ResultBox({ auction, viewer, payment }: { auction: Auction; viewer: Viewer | null; payment: PaymentState | null }) {
   const won = !!viewer && auction.leaderLabel === viewer.bidderLabel && auction.resultStatus === "sold";
   if (auction.status === "cancelled") return <Alert tone="neutral" icon={<XCircle className="h-5 w-5" />} title="Auction cancelled">{auction.cancelReason ?? "This auction was cancelled."}</Alert>;
+  if (payment?.status === "failed") {
+    const completedByNextBidder = auction.settlementStatus === "paid" && !auction.isWinner;
+    return <Alert tone="live" icon={<XCircle className="h-5 w-5" />} title="Your card payment was declined">
+      {completedByNextBidder
+        ? "Another bidder accepted the second-chance offer and paid. You were not charged. Check your bidder dashboard for the full payment status."
+        : "You were not charged. The item has been offered to the next eligible bidder. Check your bidder dashboard for updates."}
+      {payment.failureReason && <span className="mt-1 block text-xs">Payment detail: {payment.failureReason}</span>}
+    </Alert>;
+  }
+  if (payment?.status === "processing") return <Alert tone="soon" icon={<Clock className="h-5 w-5" />} title="Payment is processing">We’re checking the card payment. This panel will update automatically.</Alert>;
+  if (payment?.status === "succeeded") return <Alert tone="win" icon={<CheckCircle2 className="h-5 w-5" />} title="Payment complete">Your card was charged successfully. The invoice was queued for email.</Alert>;
   if (auction.resultStatus === "sold") {
     return won
-      ? <Alert tone="win" icon={<Trophy className="h-5 w-5" />} title={`You won for ${money(auction.finalPrice)}!`}>Your saved card is being charged automatically. Check your dashboard and email (Mailpit) for the invoice.</Alert>
+      ? <Alert tone="soon" icon={<Clock className="h-5 w-5" />} title={`You won for ${money(auction.finalPrice)}!`}>Your saved card is being charged. This panel will update with the payment result; the invoice appears in your dashboard and email inbox.</Alert>
       : <Alert tone="win" icon={<Trophy className="h-5 w-5" />} title={`Sold for ${money(auction.finalPrice)}`}>Won by {auction.leaderLabel}.</Alert>;
   }
   return <Alert tone="warn" icon={<Lock className="h-5 w-5" />} title="Not sold">{auction.bidCount ? "Bidding closed below the seller's reserve price." : "The auction closed without any bids."}</Alert>;
@@ -69,8 +83,26 @@ export function BidPanel({ auction, viewer, isLeading, notice, onBid }: Props) {
   const [maximum, setMaximum] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [payment, setPayment] = useState<PaymentState | null>(null);
   const live = auction.status === "live";
   const options = quickBids(auction.minimumNextBid);
+
+  useEffect(() => {
+    setPayment(null);
+    if (!user || user.role !== "bidder" || auction.status !== "ended") return;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const result = await api<{ myPayment: PaymentState | null }>(`/payments/auctions/${auction.id}/settlement`);
+        if (active) setPayment(result.myPayment);
+      } catch {
+        // A bidder who has not yet received an offer is not involved in settlement yet.
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => { void refresh(); }, 3_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [auction.id, auction.status, user]);
 
   useEffect(() => { setError(null); }, [auction.seq]);
 
@@ -112,7 +144,7 @@ export function BidPanel({ auction, viewer, isLeading, notice, onBid }: Props) {
 
         <BigCountdown auction={auction} />
 
-        {(auction.status === "ended" || auction.status === "cancelled") && <ResultBox auction={auction} viewer={viewer} />}
+        {(auction.status === "ended" || auction.status === "cancelled") && <ResultBox auction={auction} viewer={viewer} payment={payment} />}
 
         {notice && Date.now() - notice.at < 8000 && (
           <Alert tone={notice.tone} icon={notice.tone === "win" ? <CheckCircle2 className="h-5 w-5" /> : notice.tone === "warn" ? <TimerReset className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}>{notice.text}</Alert>

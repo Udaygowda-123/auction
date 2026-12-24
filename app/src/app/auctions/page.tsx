@@ -74,7 +74,7 @@ function Marketplace() {
       </div>
       {auctions?.length === 0 && (
         <EmptyState icon={<Search className="h-5 w-5" />} title="No auctions match">
-          Try another category or tab. Sellers can create a 2-minute demo auction from their dashboard.
+          Try another category or check back later.
         </EmptyState>
       )}
     </div>

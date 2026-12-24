@@ -47,6 +47,21 @@ export function useAuctionRoom(auctionId: string) {
 
   useEffect(() => { void load(); }, [load, user?.id]);
 
+  // Settlement completes after the auction closes. Refresh the authoritative winner/status while
+  // the room is open so the original winner sees a decline and the fallback buyer sees their win.
+  useEffect(() => {
+    if (auction?.status !== "ended") return;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const detail = await api<{ auction: Auction; viewer: Viewer | null }>(`/auctions/${auctionId}`);
+        if (active) { setAuction(detail.auction); setViewer(detail.viewer); }
+      } catch { /* Keep the last known auction state while the API reconnects. */ }
+    };
+    const timer = window.setInterval(() => { void refresh(); }, 3_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [auction?.status, auctionId]);
+
   useEffect(() => {
     const socket = getSocket();
     const join = () => { socket.emit("auction:join", auctionId); setConnected(true); void load(); };

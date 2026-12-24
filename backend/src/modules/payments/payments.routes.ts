@@ -133,14 +133,20 @@ paymentsRouter.get("/auctions/:auctionId/settlement", requireAuth, async (reques
     const involved = request.auth!.role === "admin" || auction.sellerId.toString() === userId
       || !!(await Payment.exists({ auctionId, bidderId: userId })) || !!(await SecondChanceOffer.exists({ auctionId, bidderId: userId }));
     if (!involved) { response.status(403).json({ error: "Not available" }); return; }
-    const [logs, payments] = await Promise.all([
+    const [logs, payments, myPayment] = await Promise.all([
       SettlementLog.find({ auctionId }).sort({ createdAt: 1 }).lean(),
-      Payment.find({ auctionId }).sort({ createdAt: 1 }).lean(),
+      request.auth!.role === "seller" || request.auth!.role === "admin"
+        ? Payment.find({ auctionId }).sort({ createdAt: 1 }).lean()
+        : Promise.resolve([]),
+      request.auth!.role === "bidder"
+        ? Payment.findOne({ auctionId, bidderId: userId }).select("kind amount status provider failureReason createdAt").lean()
+        : Promise.resolve(null),
     ]);
     response.json({
       settlementStatus: auction.settlementStatus,
       timeline: logs.map((log) => ({ step: log.step, detail: log.detail, at: log.createdAt })),
       payments: payments.map((p) => ({ kind: p.kind, amount: p.amount, status: p.status, provider: p.provider, failureReason: p.failureReason, at: p.createdAt })),
+      myPayment: myPayment ? { kind: myPayment.kind, amount: myPayment.amount, status: myPayment.status, provider: myPayment.provider, failureReason: myPayment.failureReason } : null,
     });
   } catch (error) { next(error); }
 });

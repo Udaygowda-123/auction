@@ -40,7 +40,12 @@ meRouter.get("/bids", requireRole("bidder"), async (request: AuthRequest, respon
 meRouter.get("/won", requireRole("bidder"), async (request: AuthRequest, response, next) => {
   try {
     const userId = request.auth!.userId;
-    const auctions = await Auction.find({ winnerId: userId, status: "ended" }).select(FULL_FIELDS).sort({ endTime: -1 }).lean();
+    // Keep a declined winner's record visible even after a second-chance buyer becomes the final winner.
+    const paidOrFailedAuctionIds = await Payment.find({ bidderId: userId }).distinct("auctionId");
+    const auctions = await Auction.find({
+      status: "ended",
+      $or: [{ winnerId: userId }, { _id: { $in: paidOrFailedAuctionIds } }],
+    }).select(FULL_FIELDS).sort({ endTime: -1 }).limit(100).lean();
     const payments = await Payment.find({ bidderId: userId, auctionId: { $in: auctions.map((a) => a._id) } }).lean();
     const paymentOf = new Map(payments.map((p) => [p.auctionId.toString(), p]));
     response.json({ items: auctions.map((auction) => {

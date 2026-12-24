@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, ChevronDown, CircleDollarSign, Eye, Gavel, ListChecks, Lock, Plus, Radio, RefreshCcw, Sparkles, Timer, XCircle, Zap } from "lucide-react";
+import { CheckCircle2, ChevronDown, CircleDollarSign, Eye, Gavel, ListChecks, Lock, Plus, Radio, RefreshCcw, Sparkles, Timer, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
@@ -79,10 +79,7 @@ function SellerDashboard() {
   return (
     <>
       <DashboardHeader eyebrow="Seller dashboard" title="Your auctions" description="Create listings with AI, watch bids live and track payouts."
-        action={<div className="flex flex-wrap gap-2">
-          <Button variant="secondary" loading={busy === "demo"} onClick={() => run("demo", () => api("/dev/demo-auction", { body: { durationSeconds: 120, withReserve: true } }), "Demo auction created: live now for 2 minutes.")}><Zap className="h-4 w-4" />Quick 2-min demo auction</Button>
-          <ButtonLink href="/dashboard/seller/new" variant="ai"><Sparkles className="h-4 w-4" />New listing with AI</ButtonLink>
-        </div>} />
+        action={<ButtonLink href="/dashboard/seller/new" variant="ai"><Sparkles className="h-4 w-4" />New listing with AI</ButtonLink>} />
       <div className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
         {message && <Alert tone={message.tone}>{message.text}</Alert>}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -101,7 +98,7 @@ function SellerDashboard() {
 
         {items && shown.length === 0 ? (
           <EmptyState icon={<ListChecks className="h-5 w-5" />} title="Nothing here yet" action={<ButtonLink href="/dashboard/seller/new" variant="ai"><Plus className="h-4 w-4" />Create a listing</ButtonLink>}>
-            Upload a photo and let AI draft the listing, or start a quick demo auction.
+            Upload photos and let AI help draft your first listing.
           </EmptyState>
         ) : (
           <Card className="divide-y divide-line overflow-hidden">
