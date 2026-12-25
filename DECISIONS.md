@@ -1,42 +1,59 @@
-# Key technical decisions
+# Technical decisions
 
-## Stack choices
-- **MongoDB (replica set)**: flexible documents for auctions/events, and multi-document **transactions**, which let one bid atomically update the auction, write bid rows, store the private maximum, write the outbox event and log the request. Considered Postgres (stronger constraints, but no real need for joins here) and Redis-only state (fast but not durable). A one-node replica set is enough for transactions locally.
-- **Redis**: (1) Socket.IO adapter so rooms span both instances, (2) per-auction lock, (3) rate limits and cooldowns (AI budget, auctioneer), (4) BullMQ queue. Redis is never the source of truth.
-- **Two backend instances behind Nginx**: required to prove bids are correct when requests land on different processes. WebSocket-only transport avoids sticky sessions.
+The hardest part of this project was keeping bids correct while two API instances handled requests at the same time. I chose the rest of the design around that problem and around being able to run the whole demo on one laptop.
 
-## Bid consistency (the core problem)
-Per bid: (1) look up `(bidder, idempotencyKey)`: a retry returns the stored outcome; (2) take a **Redis lock per auction** so one bid is evaluated at a time while other auctions proceed in parallel; (3) in a **MongoDB transaction** read the auction, run the pure bid engine, and write with a conditional update `{_id, version, status: live, endTime > now}` that increments `version`. The version is a fence: even if a lock expires mid-request, a stale writer cannot commit. Every request, accepted or rejected, is persisted in `BidRequest` under a unique `(bidder, key)` index, so "no lost bids" is checkable: sent == persisted.
-- *Alternatives*: optimistic concurrency only (correct, but under 200 simultaneous bidders most attempts retry and waste work); a single-writer queue per auction (clean, but needs sharding logic and a failover story); lock only (unsafe if a lock expires). Lock **plus** version fence gives throughput and safety.
-- Bids on a single auction are serialised on purpose: auction order *is* the product. The load test shows 720 requests with zero errors.
-- The server stamps `now` inside the transaction; clients never supply time, price or status.
+## Data and service layout
 
-## Pure bid engine
-All proxy-bidding, increment, reserve and anti-sniping logic is a side-effect-free function (`bid-engine.ts`) tested with unit and 300 randomised sequences (price never decreases, price ≤ leader's maximum, leader holds the highest maximum, private maximums never appear in public records). Rules: leader = highest maximum, ties to the earlier maximum (stored as `priority = auction version at set time`, kept when the amount is not raised); price = runner-up maximum + one increment, capped at the leader's maximum; if the leader's maximum covers the reserve the price rises to the reserve. A manual bid is a firm public bid at exactly that amount and also raises the bidder's maximum.
+I use MongoDB as the source of truth. A bid changes several records: the auction, bid history, a bidder's private maximum, the request outcome, and an event for other clients. MongoDB transactions let those changes commit together. A one-node replica set is enough for the local demo, though it is not highly available. I considered Postgres, which would offer stronger relational constraints, but this app does not need much joining. Redis alone would be fast but would not be a good durable record of auction results.
 
-## Anti-sniping and closure
-A public price change within the last 30 s extends the end by 30 s, at most `maximumExtensions` times; the check uses the same atomic update, so concurrent bids cannot double-extend. Closure is a transaction conditioned on `version`, `status` and `endTime <= now` under the same lock, so a bid and a closure cannot both win and two instances cannot both close: exactly one `auction.closed` event exists (checked by the load test). A Redis lease elects one lifecycle ticker, but correctness never depends on it.
+Both Express API instances use Redis for a few shared tasks: Socket.IO event delivery, short-lived locks, rate limits, and BullMQ jobs. Redis helps coordinate the servers, but MongoDB remains authoritative. Nginx routes API and WebSocket traffic to either instance. The browser uses WebSockets for Socket.IO, so the load balancer does not need sticky sessions.
 
-## Real-time delivery: transactional outbox
-Events are written in the same transaction as the state change, then published by whichever instance claims them (`findOneAndUpdate` with a lease) through the Redis adapter. An accepted bid can never lack its event. Delivery is at-least-once; clients de-duplicate by `seq` and re-fetch the snapshot on every reconnect.
+## Bid ordering and retries
+
+For each bid, the API first checks the `(bidder, idempotencyKey)` pair. If it has already handled that request, it returns the saved result. A unique MongoDB index protects this even when identical retries arrive at both instances at once.
+
+The API then takes a Redis lock for that auction. This serializes bids on the same auction while allowing bids on different auctions to proceed independently. Inside a MongoDB transaction, the bid engine evaluates the request and the API updates the auction using its current version. That version check is a second guard: if a Redis lock expires while work is in progress, a stale update cannot overwrite a newer one. The transaction saves accepted and rejected outcomes, so the load test can compare requests sent with outcomes persisted.
+
+I considered using optimistic concurrency without a lock. That is safe, but a burst of bids on one auction would cause many retries. A single-writer queue per auction was another option, but it adds routing and failover work. A lock by itself is not enough because it can expire. The lock plus the MongoDB version check was a simpler fit for this demo.
+
+The bid rules live in a side-effect-free function in `bid-engine.ts`. The leader is the bidder with the highest maximum; if maximums tie, the earlier one keeps the lead. The public price follows the runner-up maximum plus one increment, bounded by the leader's maximum. If that maximum reaches the reserve, the price can rise to the reserve. Manual bids are firm public bids. Keeping these rules in one function made them easier to test, including with 300 randomized sequences.
+
+Those tests also check the useful invariants: the public price does not go backwards, it does not pass the leader's maximum, and a private maximum is not exposed in public auction data. The client can ask to bid a certain amount, but the API decides whether that bid is valid and sets the resulting price and auction state using server time.
+
+## Auction ending and live updates
+
+A price-changing bid in the final 30 seconds adds 30 seconds, up to the auction's configured extension limit. The extension is part of the same conditional database update as the bid, so two simultaneous bids cannot both extend from the same old state.
+
+Closing an auction uses the same lock and a version check. The close transaction records the result and one `auction.closed` event. A Redis lease elects one lifecycle ticker to do periodic work, but correctness does not depend on that ticker being the only process that notices an auction ending.
+
+The event is written to a transactional outbox in MongoDB along with the auction change. An instance claims the outbox record and publishes it through the Socket.IO Redis adapter. That way a committed bid has a corresponding event to publish, even if the API process fails between the database commit and the publish. Delivery can happen more than once, so clients track event sequence numbers and reload the auction snapshot after reconnecting.
 
 ## Countdown
-Client offset = server time − midpoint of request round trip (best of 4 samples, re-synced every 30 s). A dev switch shifts the device clock ±2 minutes; the clock test shows 240 s spread naively vs 42 ms synced.
 
-## AI
-- **Gemini isolated in one client** with timeouts, one retry, a shared per-minute budget (Redis), Zod validation and a labelled fallback. No key → clearly labelled demo output, never presented as Gemini.
-- **Listing**: the model drafts text and *chooses similar sold-item ids from the seeded dataset*; the price arithmetic (median, condition factor, 60 % start / 85 % reserve) is deterministic code, so the model cannot invent a price.
-- **Auctioneer never invents events**: the model sees only verified facts from a committed event (price, label of the leader, kind). Its single line must pass `validateCommentary`: every number must be the verified price (or seconds added), every bidder label must be the verified one, claims such as "sold", "going once", "reserve met", "extended" are allowed only for the matching event kind. Otherwise a deterministic template is used. Bid commentary is dropped if a newer bid superseded it. Cooldowns limit it to 1 line / 3 s and 1 model call / 8 s per auction.
-- *Alternative*: letting the model write freely and post-filtering: rejected; validate-then-template is stricter.
+The browser estimates the server clock using the server time and the midpoint of each request's round trip. It takes the best of four samples and re-syncs every 30 seconds. The developer control shifts only the browser's simulated clock. In the clock test, the naive countdowns differed by 240 seconds across clocks shifted by two minutes; the synced countdowns differed by 42 milliseconds.
 
-## Fraud detection
-Rules produce weighted signals (seller-linked signup IP 45, seller concentration 25, never wins for that seller 15, minimum-increment price pushing 20, early exit 10, ≥10 bids/min 40–60, linked bidders 30, alternation 20, last-second 15); an alert needs a **score ≥ 50**, so one benign oddity (shared household IP, a bidding war, a loyal customer) never triggers it. Each alert stores category, score, signals with evidence and a plain-English explanation; a human reviews it. *Alternative*: an ML anomaly model; rejected because explainability and a lack of labelled data matter more here. Weakness: weights were set by hand and evaluated on the same synthetic generator that was written alongside the rules.
+## AI features
 
-## Payments and automation
-Provider abstraction: Stripe test mode (SetupIntent → saved PaymentMethod → off-session PaymentIntent with idempotency key) or a labelled simulator using Stripe's test card numbers. `Payment` has a unique `(auction, bidder)` index, so retried jobs cannot double-charge. Fallback offers go to the next-highest eligible bidder by highest accepted bid (skipping suspended users and bids below the reserve), with a delayed expiry job. BullMQ was chosen over n8n because every step must be transactional with MongoDB; emails are separate jobs so an SMTP failure never repeats a charge.
+Gemini calls go through one client with a timeout, one retry, a Redis-backed request budget, and schema validation. If Gemini is unavailable or no key is configured, the app shows a demo fallback and labels it as such.
 
-## Privacy
-All auction output goes through one serializer. Public output has no reserve value, leader identity or maximums; bidders appear as hashed labels (`Bidder 3F14F3`). A bidder can see only their own maximum; seller and admin also see the reserve; only admins see identities (bid investigation). Mongoose projections exclude `reservePrice`, `highestBidderId`, `maximumAmount` by default.
+For listing drafts, Gemini writes the text and selects comparable items from the seeded sold-item dataset. The app calculates the price from those records in code; the model does not choose the final price. The current starting-price and reserve-price factors are 60% and 85% of the calculated estimate.
 
-## Trade-offs and limits
-Per-auction serialisation caps throughput of one hot auction (fine for the target of hundreds of bidders; sharding by auction scales out). Single-node MongoDB, no TLS, demo auth. Auction listing is polled and socket-refreshed rather than paginated by cursor. Stripe live behaviour was not exercised here.
+The auctioneer receives facts from committed auction events, not unverified client input. Its line is checked against the event's price, bidder label, and type. If the line makes a claim that does not fit the event, the app uses a deterministic template instead. It also drops a response if a newer bid arrived while Gemini was generating it. This is stricter than letting the model write freely and trying to clean up the result afterwards.
+
+## Fraud checks
+
+Fraud alerts use weighted, explainable signals such as seller-linked accounts, repeated price pushing, coordinated bidding, and unusually rapid bids. An alert needs a score of at least 50, and each alert records its evidence and a plain-English explanation for an admin to review. I considered an anomaly-detection model, but there is no labelled real-world dataset here, and admins need to understand why an account was flagged.
+
+The weights were tuned and measured against the same synthetic generator. The reported result is useful for checking the demo rules, but it is optimistic and should not be treated as real-world fraud performance.
+
+## Payments and background work
+
+Payments use either Stripe test mode or a labelled simulator. Settlement jobs use a stable idempotency key, and MongoDB has a unique `(auction, bidder)` payment index to prevent a retry from charging twice. If a winner's payment fails, the service offers the item to the next eligible bidder, skipping suspended bidders and bids below the reserve. A delayed BullMQ job expires offers.
+
+I chose BullMQ over n8n because settlement and fallback are closely tied to the auction's MongoDB state, and the worker needs code-level retries and idempotency. Redis was already part of the stack. Email delivery is queued separately, so an SMTP outage does not cause a payment to be charged again.
+
+## Privacy and limits
+
+Auction responses go through one serializer. Public responses omit the reserve, bidder identities, and private maximums. Bidders can see their own maximum; sellers and admins can see the reserve; only admins can see identities during an investigation.
+
+The per-auction lock means one very busy auction is processed in order and has a throughput limit. That is intentional for this demo's target of hundreds of simultaneous bidders; if one auction needed more throughput, auctions could be partitioned across workers. The local setup also uses one MongoDB replica-set member, demo-grade authentication, and no TLS. The Stripe test charge was exercised end to end, but I did not test the browser card form, webhook delivery, or accepting a Stripe-backed second-chance offer.

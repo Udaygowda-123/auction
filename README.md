@@ -1,6 +1,6 @@
 # BidLive — AI-powered live auction house
 
-Real-time auctions with automatic (proxy) bidding, anti-sniping, reserve prices, an AI listing assistant, a live AI auctioneer, fraud detection, Stripe-style payments with next-bidder fallback, and post-auction automation. Everything runs locally on free tools.
+BidLive is a web auction app. Sellers can draft listings with AI, and bidders can place live or automatic maximum bids. It also includes reserve prices, anti-sniping, fraud checks, and a post-auction payment flow. The demo runs locally with free or free-tier tools.
 
 ## Quick start
 
@@ -15,7 +15,7 @@ docker compose up --build   # first build takes a few minutes
 | Emails (Mailpit) | http://localhost:8025 |
 | Demo guide with step-by-step scripts | http://localhost:8080/guide |
 
-Services: Nginx → **2 backend instances** (`backend1`, `backend2`) → MongoDB (single-node replica set, needed for transactions) + Redis; a **worker** (BullMQ) for automation; the Next.js app; Mailpit. The `seed` service loads demo data automatically.
+The command starts Nginx, the Next.js app, two Express API instances, MongoDB, Redis, a BullMQ worker, and Mailpit. MongoDB runs as a one-node replica set so the app can use transactions. A seed service creates the demo accounts and auctions.
 
 **Demo accounts** (password `demo1234`, or use the one-click buttons on `/login`):
 
@@ -28,9 +28,9 @@ Services: Nginx → **2 backend instances** (`backend1`, `backend2`) → MongoDB
 | demo-seller@auction.local | seller | owns the seeded marketplace examples |
 | admin@auction.local | admin | fraud alerts, users, bids |
 
-Without keys the app still works: AI features use clearly labelled demo fallbacks (never presented as Gemini) and payments use a labelled simulator with Stripe's published test card numbers.
+The app also runs with blank Gemini and Stripe keys. In that case it shows a demo AI draft and uses a payment simulator; it identifies both as demo behavior.
 
-**Demo auctions run out.** Seeded lots last 2 minutes up to 1 day. They belong to `demo-seller@auction.local`, keeping `seller@auction.local` clear for your own listings. Before a demo run `npm run demo:reset`: it deletes the old lots (and their bids, payments, alerts), keeps users and saved cards, and creates fresh live and upcoming auctions. (`npm run seed:reset` wipes everything, users included.)
+**Seeded auctions expire.** They last from 2 minutes to 1 day and belong to `demo-seller@auction.local`, so `seller@auction.local` stays clear for new listings. Run `npm run demo:reset` to remove old auction records and create fresh live and upcoming lots. It keeps users and saved cards. `npm run seed:reset` also deletes the users.
 
 ## Screenshots
 
@@ -57,7 +57,7 @@ Bots accept `--count --duration --minDelay --maxDelay --maxBidders (share using 
 
 ## Measured results (this machine, 2 backends behind Nginx, Docker)
 
-**Load test** (`npm run loadtest -- --bidders=200 --duration=60 --reserve=1500`), every check is computed from persisted database records, not from the script's own counters:
+**Load test** (`npm run loadtest -- --bidders=200 --duration=60 --reserve=1500`). The script checks the results against records saved in MongoDB:
 
 | | |
 |---|---|
@@ -71,7 +71,7 @@ Bots accept `--count --duration --minDelay --maxDelay --maxBidders (share using 
 | Winner | exactly one, the bidder of the last accepted bid |
 | Final price | $2,940 = highest persisted bid |
 
-A second run with an unreachable reserve ($3,000) correctly ended **unsold with no winner**. Most requests are rejected by design: 200 people bid at the same instant against a price that rises with every accepted bid.
+A second run used a reserve of $3,000, above the final bid, and ended unsold with no winner. Most requests in this test are rejected because the price rises as accepted bids arrive.
 
 **Clock test**: clients with device clocks −2 min / correct / +2 min compute countdowns 240.0 s apart naively, but only **42 ms** apart after offset sync.
 
@@ -96,9 +96,9 @@ caught **7 / 8**, **0 false alarms**, precision 100 %, recall 87.5 %. Missed: on
 `POST /api/auth/register|login`, `GET /api/auth/me` · `GET /api/auctions`, `GET /api/auctions/:id`, `/bids`, `/commentary` · `POST /api/auctions` (seller), `PATCH /:id`, `POST /:id/cancel`, `POST /:id/relist` · `POST /api/auctions/:id/bids` and `/max-bid` (bidder, `Idempotency-Key` header) · `GET /api/me/bids|won|watchlist|selling` · `POST /api/ai/listing-draft` · `GET /api/payments/config`, `POST /payment-method`, `GET /offers`, `POST /offers/:id/accept|decline` · `GET/PATCH /api/admin/…` (fraud alerts, users, auctions, bid cancellation, audit) · `GET /api/time` · `/api/dev/…` (demo auctions, bots, fraud simulation; `ENABLE_DEV_TOOLS`).
 Socket events: `bid.accepted`, `auction.started`, `auction.closed`, `auction.updated`, `auctioneer`.
 
-## What remains before a public launch
+## Before a public launch
 
-The local demo is ready. Treat these as launch tasks, in this order:
+This project is set up for local evaluation. Before opening it to real users, I would still need to:
 
 1. **Keep payments in Stripe test mode while integrating.** Add `sk_test_…` and `pk_test_…` to `.env`, restart with `npm run up`, then save a card from the bidder dashboard and test a successful payment, a declined card, and accepting a second-chance offer. The app falls back to its labelled simulator when no test secret is configured.
 2. **Verify Stripe webhooks locally.** Install the Stripe CLI, run `stripe listen --forward-to localhost:8080/api/payments/webhook`, put its printed `whsec_…` value in `.env` as `STRIPE_WEBHOOK_SECRET`, restart, and check that payment status events appear in the settlement timeline. Use only test-mode credentials.
@@ -107,7 +107,7 @@ The local demo is ready. Treat these as launch tasks, in this order:
 5. **Prepare production infrastructure:** managed MongoDB with backups and replica-set support, managed Redis, a secret manager, HTTPS/TLS, domain and CORS settings, monitoring, and a deployment pipeline. The current Compose setup is a local demo and has one Mongo node.
 6. **Run end-to-end checks on the deployed staging app:** bidder card entry, Stripe webhook delivery, failed-payment fallback, seller settlement view, admin controls, reconnect behavior, and email delivery. Review fraud rules on independent data before relying on them for real accounts.
 
-Login and registration now use a shared Redis throttle across backend instances. Login is limited per IP and normalized email; registration is limited per IP. If Redis is unavailable, these auth routes return 503 until it recovers.
+Redis holds the login and registration rate limits shared by both backend instances. Login limits are per IP and normalized email; registration limits are per IP. These routes return 503 if Redis is unavailable.
 
 ## Known limitations
 
